@@ -1,0 +1,38 @@
+# Java / Maven
+backend/target/
+*.class
+
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Python
+ai-service/__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Runtime data and uploaded audio
+workdata/
+uploads/
+backend/uploads/
+*.log
+
+# IDE and local settings
+.idea/
+.vscode/
+*.iml
+.project
+.classpath
+.settings/
+
+# Local environment / secrets
+.env
+.env.*
+!.env.example
+application-local.yml
+
+# OS
+Thumbs.db
+.DS_Store
