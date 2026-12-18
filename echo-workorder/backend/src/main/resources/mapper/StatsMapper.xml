@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.echo.workorder.mapper.StatsMapper">
+
+    <sql id="RoleCondition">
+        <if test="role == 'REPORTER'">
+            AND (
+                t.reporter_id = #{userId}
+                OR EXISTS(SELECT 1 FROM ticket child WHERE child.merged_into_id = t.id AND child.reporter_id = #{userId})
+                OR EXISTS(SELECT 1 FROM ticket_resonance rr WHERE rr.ticket_id = t.id AND rr.reporter_id = #{userId})
+            )
+        </if>
+        <if test="role == 'TECHNICIAN'">
+            AND t.assignee_id = #{userId}
+        </if>
+    </sql>
+
+    <select id="selectOverview" resultType="com.echo.workorder.dto.OverviewStats">
+        SELECT
+            COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN t.status = 'PENDING_DISPATCH' THEN 1 ELSE 0 END), 0) AS pending_dispatch,
+            COALESCE(SUM(CASE WHEN t.status = 'PROCESSING' THEN 1 ELSE 0 END), 0) AS processing,
+            COALESCE(SUM(CASE WHEN t.status = 'PENDING_ACCEPTANCE' THEN 1 ELSE 0 END), 0) AS pending_acceptance,
+            COALESCE(SUM(CASE WHEN t.status = 'CLOSED' THEN 1 ELSE 0 END), 0) AS closed,
+            COALESCE(SUM(CASE WHEN t.status = 'MERGED' THEN 1 ELSE 0 END), 0) AS merged,
+            COALESCE(SUM(CASE WHEN DATE(t.created_at) = CURDATE() THEN 1 ELSE 0 END), 0) AS new_today,
+            COALESCE(SUM(CASE WHEN t.status = 'CLOSED' AND DATE(t.closed_at) = CURDATE() THEN 1 ELSE 0 END), 0) AS closed_today,
+            COALESCE(SUM(CASE WHEN t.status NOT IN ('CLOSED', 'MERGED') AND t.urgency IN ('HIGH', 'CRITICAL') THEN 1 ELSE 0 END), 0) AS high_risk_open,
+            COALESCE(SUM(CASE WHEN t.status = 'PENDING_DISPATCH' AND t.urgency IN ('HIGH', 'CRITICAL') THEN 1 ELSE 0 END), 0) AS unassigned_risk,
+            ROUND(AVG(CASE WHEN t.assigned_at IS NOT NULL THEN TIMESTAMPDIFF(MINUTE, t.created_at, t.assigned_at) END), 1) AS avg_response_minutes,
+            ROUND(AVG(CASE WHEN t.resolved_at IS NOT NULL THEN TIMESTAMPDIFF(MINUTE, t.created_at, t.resolved_at) END), 1) AS avg_resolve_minutes,
+            ROUND(AVG(t.satisfaction), 1) AS avg_satisfaction,
+            (SELECT COUNT(*) FROM ticket_resonance rr JOIN ticket rt ON rt.id = rr.ticket_id
+                <where>
+                    <if test="role == 'REPORTER'">
+                        (rt.reporter_id = #{userId}
+                         OR EXISTS(SELECT 1 FROM ticket_resonance own WHERE own.ticket_id = rt.id AND own.reporter_id = #{userId}))
+                    </if>
+                    <if test="role == 'TECHNICIAN'">
+                        rt.assignee_id = #{userId}
+                    </if>
+                </where>
+            ) AS resonances
+        FROM ticket t
+        <where>
+            <if test="role == 'REPORTER'">
+                (t.reporter_id = #{userId}
+                 OR EXISTS(SELECT 1 FROM ticket child WHERE child.merged_into_id = t.id AND child.reporter_id = #{userId})
+                 OR EXISTS(SELECT 1 FROM ticket_resonance rr WHERE rr.ticket_id = t.id AND rr.reporter_id = #{userId}))
+            </if>
+            <if test="role == 'TECHNICIAN'">
+                t.assignee_id = #{userId}
+            </if>
+        </where>
+    </select>
+
+    <select id="selectCategoryStats" resultType="com.echo.workorder.dto.CategoryStat">
+        SELECT c.id AS category_id, c.name AS category_name, c.code AS category_code,
+               COUNT(t.id) AS `count`,
+               COALESCE(SUM(CASE WHEN t.status NOT IN ('CLOSED', 'MERGED') THEN 1 ELSE 0 END), 0) AS open_count
+        FROM fault_category c
+        LEFT JOIN ticket t ON t.category_id = c.id
+            <if test="role == 'REPORTER'"> AND (t.reporter_id = #{userId}
+                OR EXISTS(SELECT 1 FROM ticket child WHERE child.merged_into_id = t.id AND child.reporter_id = #{userId})
+                OR EXISTS(SELECT 1 FROM ticket_resonance rr WHERE rr.ticket_id = t.id AND rr.reporter_id = #{userId}))</if>
+            <if test="role == 'TECHNICIAN'"> AND t.assignee_id = #{userId}</if>
+        WHERE c.active = 1
+        GROUP BY c.id, c.name, c.code
+        ORDER BY `count` DESC, c.id ASC
+    </select>
+
+    <select id="selectCreatedByDay" resultType="com.echo.workorder.dto.DailyCount">
+        SELECT DATE_FORMAT(t.created_at, '%Y-%m-%d') AS `date`, COUNT(*) AS `count`
+        FROM ticket t
+        WHERE DATE(t.created_at) &gt;= #{since}
+        <include refid="RoleCondition"/>
+        GROUP BY DATE_FORMAT(t.created_at, '%Y-%m-%d')
+    </select>
+
+    <select id="selectClosedByDay" resultType="com.echo.workorder.dto.DailyCount">
+        SELECT DATE_FORMAT(t.closed_at, '%Y-%m-%d') AS `date`, COUNT(*) AS `count`
+        FROM ticket t
+        WHERE t.closed_at IS NOT NULL AND DATE(t.closed_at) &gt;= #{since}
+        <include refid="RoleCondition"/>
+        GROUP BY DATE_FORMAT(t.closed_at, '%Y-%m-%d')
+    </select>
+
+    <select id="selectTechnicianLoads" resultType="com.echo.workorder.dto.TechnicianLoad">
+        SELECT u.id AS user_id, u.display_name, u.title, u.skill_tags,
+               COALESCE(SUM(CASE WHEN t.status IN ('PROCESSING', 'PENDING_ACCEPTANCE') THEN 1 ELSE 0 END), 0) AS active_count,
+               COALESCE(SUM(CASE WHEN t.status IN ('PROCESSING', 'PENDING_ACCEPTANCE') AND t.urgency IN ('HIGH', 'CRITICAL') THEN 1 ELSE 0 END), 0) AS urgent_active_count,
+               COALESCE(SUM(CASE WHEN t.resolved_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS resolved_total,
+               ROUND(AVG(CASE WHEN t.resolved_at IS NOT NULL THEN TIMESTAMPDIFF(MINUTE, t.created_at, t.resolved_at) END), 1) AS avg_resolve_minutes
+        FROM sys_user u
+        LEFT JOIN ticket t ON t.assignee_id = u.id
+        WHERE u.role = 'TECHNICIAN' AND u.active = 1
+        GROUP BY u.id, u.display_name, u.title, u.skill_tags
+        ORDER BY u.id
+    </select>
+
+    <!-- 近 24 小时重复回声热点：把同地点、同类别的主工单与并入的回声票合并计量。 -->
+    <select id="selectHotspots" resultType="com.echo.workorder.dto.HotspotView">
+        SELECT
+            t.location_id,
+            t.category_id,
+            COALESCE(l.full_name, t.location_text, '未识别地点') AS location_name,
+            c.name AS category_name,
+            COUNT(*) AS thread_count,
+            COALESCE(SUM(1 + (SELECT COUNT(*) FROM ticket child WHERE child.merged_into_id = t.id)), 0) AS report_count,
+            COALESCE(SUM((SELECT COUNT(*) FROM ticket_resonance rr WHERE rr.ticket_id = t.id)), 0) AS resonance_count
+        FROM ticket t
+        JOIN fault_category c ON c.id = t.category_id
+        LEFT JOIN campus_location l ON l.id = t.location_id
+        WHERE t.status &lt;&gt; 'MERGED'
+          AND t.created_at &gt;= DATE_SUB(NOW(), INTERVAL 24 HOUR)
+        GROUP BY t.location_id, t.location_text, l.full_name, t.category_id, c.name
+        HAVING report_count &gt;= 2
+        ORDER BY report_count DESC, thread_count DESC, location_name ASC
+        LIMIT 5
+    </select>
+
+    <!-- v1.2 回声星图：每个标准地点此刻积累的真实报告数、在办压力、闭环、并单与共鸣声量。 -->
+    <select id="selectEchoSites" resultType="com.echo.workorder.dto.EchoSiteView">
+        SELECT
+            l.id AS location_id,
+            l.full_name AS location_name,
+            l.building,
+            COUNT(t.id) AS report_total,
+            COALESCE(SUM(CASE WHEN t.status IN ('PENDING_DISPATCH', 'PROCESSING', 'PENDING_ACCEPTANCE') THEN 1 ELSE 0 END), 0) AS open_count,
+            COALESCE(SUM(CASE WHEN t.status = 'CLOSED' THEN 1 ELSE 0 END), 0) AS closed_count,
+            COALESCE(SUM(CASE WHEN t.status = 'MERGED' THEN 1 ELSE 0 END), 0) AS merged_count,
+            (SELECT COUNT(*) FROM ticket_resonance rr JOIN ticket rt ON rt.id = rr.ticket_id WHERE rt.location_id = l.id) AS resonance_count
+        FROM campus_location l
+        LEFT JOIN ticket t ON t.location_id = l.id
+        WHERE l.active = 1
+        GROUP BY l.id, l.full_name, l.building
+        ORDER BY l.id
+    </select>
+</mapper>
