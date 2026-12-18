@@ -1,0 +1,238 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.echo.workorder.mapper.TicketMapper">
+
+    <sql id="BaseColumns">
+        t.id, t.ticket_no, t.title, t.description, t.reporter_id, t.location_id, t.location_text,
+        t.category_id, t.urgency, t.status, t.safety_flag, t.source, t.ai_confidence, t.ai_signals,
+        t.assignee_id, t.created_at, t.updated_at, t.assigned_at, t.resolved_at, t.closed_at,
+        t.satisfaction, t.feedback, t.merged_into_id, t.merged_at, t.recurrence_of_id,
+        (SELECT parent.ticket_no FROM ticket parent WHERE parent.id = t.recurrence_of_id) AS recurrence_of_no,
+        (SELECT COUNT(*) FROM ticket echo_child WHERE echo_child.merged_into_id = t.id) AS echo_count,
+        (SELECT COUNT(*) FROM ticket_resonance resonance WHERE resonance.ticket_id = t.id) AS resonance_count,
+        (SELECT parent.ticket_no FROM ticket parent WHERE parent.id = t.merged_into_id) AS merged_into_no,
+        (SELECT parent.title FROM ticket parent WHERE parent.id = t.merged_into_id) AS merged_into_title,
+        c.name AS category_name, c.code AS category_code, c.required_skill AS category_required_skill,
+        c.safety_tip AS category_safety_tip,
+        r.display_name AS reporter_name, r.phone AS reporter_phone,
+        a.display_name AS assignee_name, a.title AS assignee_title, a.skill_tags AS assignee_skill_tags,
+        COALESCE(l.full_name, t.location_text) AS location_name, l.full_name AS location_full_name
+    </sql>
+
+    <sql id="BaseJoins">
+        FROM ticket t
+        JOIN fault_category c ON c.id = t.category_id
+        JOIN sys_user r ON r.id = t.reporter_id
+        LEFT JOIN sys_user a ON a.id = t.assignee_id
+        LEFT JOIN campus_location l ON l.id = t.location_id
+    </sql>
+
+    <sql id="SearchCondition">
+        <where>
+            <if test="role == 'REPORTER'">
+                AND (
+                    t.reporter_id = #{userId}
+                    OR EXISTS(SELECT 1 FROM ticket child WHERE child.merged_into_id = t.id AND child.reporter_id = #{userId})
+                    OR EXISTS(SELECT 1 FROM ticket_resonance rr WHERE rr.ticket_id = t.id AND rr.reporter_id = #{userId})
+                )
+            </if>
+            <if test="role == 'TECHNICIAN'">
+                AND t.assignee_id = #{userId}
+            </if>
+            <if test="status != null and status != ''">
+                AND t.status = #{status}
+            </if>
+            <if test="urgency != null and urgency != ''">
+                AND t.urgency = #{urgency}
+            </if>
+            <if test="categoryId != null">
+                AND t.category_id = #{categoryId}
+            </if>
+            <if test="keyword != null and keyword != ''">
+                AND (
+                    t.ticket_no LIKE CONCAT('%', #{keyword}, '%')
+                    OR t.title LIKE CONCAT('%', #{keyword}, '%')
+                    OR t.description LIKE CONCAT('%', #{keyword}, '%')
+                    OR t.location_text LIKE CONCAT('%', #{keyword}, '%')
+                    OR l.full_name LIKE CONCAT('%', #{keyword}, '%')
+                    OR c.name LIKE CONCAT('%', #{keyword}, '%')
+                )
+            </if>
+        </where>
+    </sql>
+
+    <insert id="insert" parameterType="com.echo.workorder.entity.Ticket" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO ticket(
+            ticket_no, title, description, reporter_id, location_id, location_text, category_id,
+            urgency, status, safety_flag, source, ai_confidence, ai_signals, assignee_id,
+            created_at, updated_at, assigned_at, resolved_at, closed_at, satisfaction, feedback, recurrence_of_id
+        ) VALUES (
+            #{ticketNo}, #{title}, #{description}, #{reporterId}, #{locationId}, #{locationText}, #{categoryId},
+            #{urgency}, #{status}, #{safetyFlag}, #{source}, #{aiConfidence}, #{aiSignals}, #{assigneeId},
+            #{createdAt}, #{updatedAt}, #{assignedAt}, #{resolvedAt}, #{closedAt}, #{satisfaction}, #{feedback}, #{recurrenceOfId}
+        )
+    </insert>
+
+    <update id="updateTicketNo">
+        UPDATE ticket SET ticket_no = #{ticketNo} WHERE id = #{id}
+    </update>
+
+    <select id="findById" resultType="com.echo.workorder.entity.Ticket">
+        SELECT <include refid="BaseColumns"/>
+        <include refid="BaseJoins"/>
+        WHERE t.id = #{id}
+    </select>
+
+    <select id="search" resultType="com.echo.workorder.entity.Ticket">
+        SELECT <include refid="BaseColumns"/>
+        <include refid="BaseJoins"/>
+        <include refid="SearchCondition"/>
+        ORDER BY
+            FIELD(t.status, 'PENDING_DISPATCH', 'PROCESSING', 'PENDING_ACCEPTANCE', 'CLOSED', 'MERGED'),
+            FIELD(t.urgency, 'CRITICAL', 'HIGH', 'NORMAL', 'LOW'),
+            t.created_at DESC, t.id DESC
+        LIMIT #{size} OFFSET #{offset}
+    </select>
+
+    <select id="count" resultType="long">
+        SELECT COUNT(*)
+        <include refid="BaseJoins"/>
+        <include refid="SearchCondition"/>
+    </select>
+
+    <update id="assign">
+        UPDATE ticket
+        SET assignee_id = #{assigneeId}, status = 'PROCESSING',
+            assigned_at = COALESCE(assigned_at, #{now}), updated_at = #{now}
+        WHERE id = #{id} AND status IN ('PENDING_DISPATCH', 'PROCESSING')
+    </update>
+
+    <update id="resolve">
+        UPDATE ticket
+        SET status = 'PENDING_ACCEPTANCE', resolved_at = #{now}, updated_at = #{now}
+        WHERE id = #{id} AND status = 'PROCESSING'
+    </update>
+
+    <update id="accept">
+        UPDATE ticket
+        SET status = 'CLOSED', satisfaction = #{rating}, feedback = #{feedback},
+            closed_at = #{now}, updated_at = #{now}
+        WHERE id = #{id} AND status = 'PENDING_ACCEPTANCE'
+    </update>
+
+    <update id="reopen">
+        UPDATE ticket
+        SET status = 'PROCESSING', resolved_at = NULL, updated_at = #{now}
+        WHERE id = #{id} AND status = 'PENDING_ACCEPTANCE'
+    </update>
+
+    <update id="touch">
+        UPDATE ticket SET updated_at = #{now} WHERE id = #{id}
+    </update>
+
+    <select id="findSimilar" resultType="com.echo.workorder.entity.Ticket">
+        SELECT <include refid="BaseColumns"/>
+        <include refid="BaseJoins"/>
+        WHERE t.category_id = #{categoryId}
+          AND t.location_id = #{locationId}
+          AND t.status IN ('PENDING_DISPATCH', 'PROCESSING', 'PENDING_ACCEPTANCE')
+          AND t.created_at &gt;= DATE_SUB(NOW(), INTERVAL 48 HOUR)
+        ORDER BY t.created_at DESC
+        LIMIT 5
+    </select>
+
+    <select id="findOpenForEchoBoard" resultType="com.echo.workorder.entity.Ticket">
+        SELECT <include refid="BaseColumns"/>
+        <include refid="BaseJoins"/>
+        WHERE t.status IN ('PENDING_DISPATCH', 'PROCESSING', 'PENDING_ACCEPTANCE')
+        ORDER BY resonance_count DESC,
+                 FIELD(t.urgency, 'CRITICAL', 'HIGH', 'NORMAL', 'LOW'),
+                 t.created_at DESC, t.id DESC
+        LIMIT 50
+    </select>
+
+    <select id="countActiveByAssignee" resultType="long">
+        SELECT COUNT(*) FROM ticket
+        WHERE assignee_id = #{assigneeId} AND status IN ('PROCESSING', 'PENDING_ACCEPTANCE')
+    </select>
+
+    <select id="countUrgentActiveByAssignee" resultType="long">
+        SELECT COUNT(*) FROM ticket
+        WHERE assignee_id = #{assigneeId}
+          AND status IN ('PROCESSING', 'PENDING_ACCEPTANCE')
+          AND urgency IN ('CRITICAL', 'HIGH')
+    </select>
+
+    <!-- ==================== v1.1 回声聚合 / 历史回声 / 值班交接 ==================== -->
+
+    <select id="findMergeCandidates" resultType="com.echo.workorder.entity.Ticket">
+        SELECT <include refid="BaseColumns"/>
+        <include refid="BaseJoins"/>
+        WHERE t.category_id = #{categoryId}
+          AND t.location_id = #{locationId}
+          AND t.id != #{ticketId}
+          AND t.created_at &lt;= #{createdAt}
+          AND t.status IN ('PENDING_DISPATCH', 'PROCESSING')
+        ORDER BY t.created_at ASC, t.id ASC
+        LIMIT 5
+    </select>
+
+    <select id="findMergedChildren" resultType="com.echo.workorder.entity.Ticket">
+        SELECT <include refid="BaseColumns"/>
+        <include refid="BaseJoins"/>
+        WHERE t.merged_into_id = #{parentId}
+        ORDER BY t.created_at ASC, t.id ASC
+    </select>
+
+    <select id="countMergedChildren" resultType="long">
+        SELECT COUNT(*) FROM ticket WHERE merged_into_id = #{parentId}
+    </select>
+
+    <select id="countMergedChildrenForReporter" resultType="long">
+        SELECT COUNT(*) FROM ticket
+        WHERE merged_into_id = #{parentId} AND reporter_id = #{reporterId} AND status = 'MERGED'
+    </select>
+
+    <update id="markMerged">
+        UPDATE ticket
+        SET status = 'MERGED', merged_into_id = #{targetId}, merged_at = #{now}, updated_at = #{now}
+        WHERE id = #{sourceId} AND status = 'PENDING_DISPATCH' AND merged_into_id IS NULL
+    </update>
+
+    <update id="absorbEcho">
+        UPDATE ticket
+        SET urgency = #{urgency}, safety_flag = GREATEST(safety_flag, #{safetyFlag}), updated_at = #{now}
+        WHERE id = #{targetId} AND status IN ('PENDING_DISPATCH', 'PROCESSING')
+    </update>
+
+    <select id="findSimilarCases" resultType="com.echo.workorder.dto.SimilarCaseView">
+        SELECT
+            t.id, t.ticket_no, t.title, t.description,
+            COALESCE(l.full_name, t.location_text) AS location_name,
+            TIMESTAMPDIFF(MINUTE, t.created_at, t.resolved_at) AS resolve_minutes,
+            t.satisfaction, t.feedback, t.closed_at,
+            (SELECT e.content FROM ticket_event e
+              WHERE e.ticket_id = t.id AND e.event_type = 'RESOLVED'
+              ORDER BY e.created_at DESC, e.id DESC LIMIT 1) AS resolution_note,
+            CASE WHEN t.location_id IS NOT NULL AND t.location_id = #{locationId} THEN 1 ELSE 0 END AS same_location
+        FROM ticket t
+        LEFT JOIN campus_location l ON l.id = t.location_id
+        WHERE t.category_id = #{categoryId}
+          AND t.status = 'CLOSED'
+          AND t.id != #{ticketId}
+        ORDER BY same_location DESC, t.closed_at DESC, t.id DESC
+        LIMIT 3
+    </select>
+
+    <select id="findPriorityWatch" resultType="com.echo.workorder.entity.Ticket">
+        SELECT <include refid="BaseColumns"/>
+        <include refid="BaseJoins"/>
+        WHERE t.status IN ('PENDING_DISPATCH', 'PROCESSING', 'PENDING_ACCEPTANCE')
+          AND t.urgency IN ('HIGH', 'CRITICAL')
+        ORDER BY
+            FIELD(t.status, 'PENDING_DISPATCH', 'PROCESSING', 'PENDING_ACCEPTANCE'),
+            FIELD(t.urgency, 'CRITICAL', 'HIGH'),
+            t.created_at ASC, t.id ASC
+        LIMIT #{limit}
+    </select>
+</mapper>
