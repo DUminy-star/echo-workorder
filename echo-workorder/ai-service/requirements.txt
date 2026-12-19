@@ -1,0 +1,9 @@
+# Python 3.10+; tested on Python 3.12 with CPU PyTorch 2.15.0 and FunASR 1.4.29
+fastapi>=0.100
+uvicorn>=0.23
+python-multipart>=0.0.6
+funasr>=1.1.0
+modelscope>=1.9.0
+torch>=1.13
+torchaudio>=0.13
+soundfile>=0.12
